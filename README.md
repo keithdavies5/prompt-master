@@ -1,3 +1,3 @@
 # Prompt Master
 
-Type a rough prompt, click **✨ Prompt Master** beside the prompt box (or run `/prompt-master`), and your draft is rewritten into a clear, well-structured prompt that keeps every detail you gave. Review it and send. `/prompt-master undo` restores your original draft. Uses the session's own model access (Sonnet), so it needs no extra setup or API key.
+Type a rough prompt and tap the orange **✦ Prompt Master** pill beside the prompt box (or run `/prompt-master`). An orange "Prompt Master is rewriting your prompt…" line appears over the box with your draft struck through, and a structured prompt streams in with bold **Role / Task / Context / Format** labels. Anything your draft didn't say becomes a `[placeholder]` for you to fill in. Review it and send. `/prompt-master undo` restores your original draft. Uses the session's own model access, so there's no setup or API key.

@@ -1,61 +1,87 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, PromptDecoration, Register } from 'claude-code'
+
+const ORANGE = '#D97757'
 
 const isBusy = atom({ plugin: 'prompt-master', key: 'isBusy' } as const, false)
 const original = atom({ plugin: 'prompt-master', key: 'original' } as const, null)
 
-const SYSTEM = `You are Prompt Master. You rewrite a user's rough, hastily typed prompt for an AI coding/assistant agent (Claude) into a better prompt.
+const SYSTEM = `You are Prompt Master. You turn a user's rough, hastily typed prompt into a clear, structured prompt they will send to Claude.
+
+Write it in exactly this shape, one labelled line or short paragraph each:
+Role: who Claude should act as for this task.
+Task: the concrete thing to produce or do.
+Context: the background the draft gives or clearly implies (audience, situation, project).
+Format: length, structure, tone, or output shape.
+Constraints: (only if the draft implies any) must-haves, must-avoids.
 
 Rules:
-- Keep the user's intent, scope and every concrete detail (names, paths, numbers, code, errors). Never invent requirements, facts or files.
-- Make the goal explicit up front, then add context, constraints, and what "done" looks like when the draft implies them.
-- Fix spelling and grammar; remove filler; resolve vague words into clear asks where the meaning is obvious.
-- Use short paragraphs or a brief bullet list only when it helps; keep simple requests short. Don't pad.
-- Write in the user's voice (first person, addressed to the assistant). Keep code blocks and quoted text verbatim.
-- Output ONLY the rewritten prompt: no preamble, no quotes around it, no commentary.`
+- Keep the user's intent and every concrete detail (names, paths, numbers, code, errors) exactly.
+- Never invent facts. Where something important is missing, write a short bracketed placeholder the user can fill in, e.g. [your shop's name] or [new menu items].
+- Fix spelling and grammar. Be concise: each line one or two sentences.
+- Write in the user's voice, addressed to Claude. Keep code blocks verbatim (put them under Context).
+- Output ONLY the structured prompt. No preamble, no quotes, no commentary.`
+
+const LABEL = /^(Role|Task|Context|Format|Constraints):/gm
+
+function boldLabels(text: string): PromptDecoration[] {
+  return [...text.matchAll(LABEL)].map(m => ({
+    start: m.index ?? 0,
+    end: (m.index ?? 0) + m[0].length,
+    bold: true,
+  }))
+}
 
 async function rewrite($: EngineInterface): Promise<string> {
-    if (await read($, isBusy)) return 'Prompt Master is already rewriting.'
-    const { text } = await $.prompt.read()
-    const draft = text.trim()
-    if (!draft) {
-      $.ui.toast('Type a rough prompt first, then click Prompt Master.')
-      return 'The prompt box is empty.'
+  if (await read($, isBusy)) return 'Prompt Master is already rewriting.'
+  const { text } = await $.prompt.read()
+  const draft = text.trim()
+  if (!draft) {
+    $.ui.toast('Type a rough prompt first, then tap ✦ Prompt Master.')
+    return 'The prompt box is empty.'
+  }
+
+  await update($, original, () => text)
+  await update($, isBusy, () => true)
+  try {
+    const reply = $.model.stream({
+      model: 'sonnet',
+      system: SYSTEM,
+      prompt: `Rewrite this draft prompt:\n\n<draft>\n${draft}\n</draft>`,
+      timeoutMs: 60000,
+    })
+
+    // Stream the new prompt straight into the box, replacing the draft.
+    let shown = ''
+    let lastFill = 0
+    for await (const piece of reply) {
+      shown += piece.text
+      const now = await $.clock.now()
+      if (now - lastFill > 80) {
+        lastFill = now
+        await $.prompt.fill({ text: shown, mode: 'replace', decorations: boldLabels(shown) })
+      }
+    }
+    const r = await reply.result
+    if (!r.isAnswered) {
+      await $.prompt.fill({ text, mode: 'replace' })
+      $.ui.toast(`Prompt Master couldn't rewrite it (${r.reason}). Your draft is back.`)
+      return `Rewrite failed: ${r.reason}.`
     }
 
-    await update($, isBusy, () => true)
-    $.ui.status('✨ Prompt Master: rewriting…')
-    try {
-      const r = await $.model.complete({
-        model: 'sonnet',
-        system: SYSTEM,
-        prompt: `Rewrite this draft prompt:\n\n<draft>\n${draft}\n</draft>`,
-        timeoutMs: 60000,
-      })
-      if (!r.isAnswered) {
-        $.ui.toast(`Prompt Master couldn't rewrite it (${r.reason}). Your draft is unchanged.`)
-        return `Rewrite failed: ${r.reason}.`
-      }
-      const better = r.text.trim().replace(/^<draft>\s*|\s*<\/draft>$/g, '')
-      // Don't clobber the box if the person kept typing meanwhile.
-      const now = await $.prompt.read()
-      if (now.text.trim() !== draft) {
-        $.ui.toast('Draft changed while rewriting; left it alone. Click again to retry.')
-        return 'Draft changed during the rewrite.'
-      }
-      await update($, original, () => text)
-      const filled = await $.prompt.fill({ text: better, mode: 'replace' })
-      if (!filled.isFilled) return better
-      $.ui.toast('✨ Rewritten. Review and send — /prompt-master undo restores your draft.')
-      return 'Rewritten prompt placed in the prompt box.'
-    } finally {
-      await update($, isBusy, () => false)
-      $.ui.status(undefined)
-    }
+    const better = r.text.trim()
+    const filled = await $.prompt.fill({ text: better, mode: 'replace', decorations: boldLabels(better) })
+    if (!filled.isFilled) return better
+    $.ui.toast('✦ Prompt rewritten. Review and send. /prompt-master undo restores your draft.')
+    return 'Rewritten prompt placed in the prompt box.'
+  } finally {
+    await update($, isBusy, () => false)
   }
+}
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    await update($, isBusy, () => false)
     await $.command.register({
       name: 'prompt-master',
       description: 'Rewrite the draft in the prompt box into a better prompt (add "undo" to restore)',
@@ -74,7 +100,34 @@ export const register: Register = on => {
     return { text: await rewrite($) }
   })
 
-  // The button: in the room beside the prompt box (desktop and terminal).
+  // While rewriting: the orange status line and the old draft struck through,
+  // sitting right on top of the prompt box.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const busy = await read($, isBusy)
+
+    if (busy) {
+      const old = ((await read($, original)) ?? '').trim().replace(/\s+/g, ' ')
+      return (
+        <Box flexDirection="column">
+          <Text color={ORANGE}>✦ Prompt Master is rewriting your prompt…</Text>
+          <Text dimColor strikethrough wrap="truncate-end">
+            {old}
+          </Text>
+        </Box>
+      )
+    }
+
+    // Surfaces without room beside the box (mobile, VS Code) get the pill here.
+    if (e.surface === 'desktop' || e.surface === 'terminal' || e.props.hasSurvey) return next(e)
+    return (
+      <Box borderStyle="round" borderColor={ORANGE}>
+        <Button key="pm" label="✦ Prompt Master" plain onPress={() => void rewrite($)} />
+      </Box>
+    )
+  })
+
+  // The pill beside the prompt box (desktop and terminal).
   on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
     if (e.props.maxColumns < 20) return next(e)
     const props = { isBusy: await read($, isBusy) }
@@ -93,19 +146,5 @@ export const register: Register = on => {
     const data = e.data as { action?: string } | null
     if (e.element === 'pm' && data?.action === 'rewrite') void rewrite($)
     return next(e)
-  })
-
-  // Surfaces without the beside-prompt room (mobile, VS Code): a button above the box.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.surface === 'desktop' || e.surface === 'terminal' || e.props.hasSurvey) return next(e)
-    const { Button } = $.ui.resolve(e)
-    const busy = await read($, isBusy)
-    return (
-      <Button
-        key="pm"
-        label={busy ? '✨ Rewriting…' : '✨ Prompt Master'}
-        onPress={() => void rewrite($)}
-      />
-    )
   })
 }

@@ -1,5 +1,7 @@
 import type { ClientModule } from 'claude-code'
 
+const ORANGE = '#D97757'
+
 type Props = { isBusy: boolean }
 type State = { isHover: boolean; isWired: boolean }
 
@@ -17,12 +19,12 @@ const PromptMasterButton: ClientModule<Props, State> = (props, surface) => {
     surface.setState({ ...state, isWired: true })
   }
 
-  const label = props.isBusy ? ' ✨ Rewriting… ' : ' ✨ Prompt Master '
+  const isLit = state.isHover && !props.isBusy
 
   return (
-    <Box borderStyle="round" borderColor={state.isHover && !props.isBusy ? 'cyan' : 'gray'}>
-      <Text color={props.isBusy ? 'gray' : 'cyan'} bold={state.isHover}>
-        {label}
+    <Box borderStyle="round" borderColor={ORANGE} paddingX={1}>
+      <Text color={ORANGE} bold={isLit} dimColor={props.isBusy}>
+        ✦ Prompt Master
       </Text>
     </Box>
   )
